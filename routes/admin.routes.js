@@ -28,11 +28,6 @@ import {
   upsertAdminPage
 } from '../controllers/admin.controller.js';
 import {
-import { createRequire } from 'module';
-
-var require = createRequire(import.meta.url);
-var module = { exports: {} };
-
   createSdReviewSchema,
   listAdminReviewsSchema,
   listRestaurantsSchema,
