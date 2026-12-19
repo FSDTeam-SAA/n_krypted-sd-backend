@@ -145,10 +145,10 @@ export const getRestaurant = catchAsync(async (req, res) => {
 
   const [signatureDishDocs, dishDocs] = await Promise.all([
     Dish.find({ restaurant: restaurant._id, isSignature: true, ...activeDishQuery })
-      .sort({ ratingAverage: -1 })
+      .sort({ signatureOrder: 1, createdAt: 1 })
       .limit(6),
     Dish.find({ restaurant: restaurant._id, ...activeDishQuery })
-      .sort({ isSignature: -1, createdAt: -1 })
+      .sort({ isSignature: -1, signatureOrder: 1, createdAt: -1 })
       .limit(20)
   ]);
   const saved = await addSavedFlags(req.user?._id, {
@@ -178,7 +178,7 @@ export const listRestaurantDishes = catchAsync(async (req, res) => {
   if (req.query.signatureOnly === 'true') filters.isSignature = true;
 
   const [dishDocs, total] = await Promise.all([
-    Dish.find(filters).sort({ isSignature: -1, createdAt: -1 }).skip(skip).limit(limit),
+    Dish.find(filters).sort({ isSignature: -1, signatureOrder: 1, createdAt: -1 }).skip(skip).limit(limit),
     Dish.countDocuments(filters)
   ]);
   const { dishes } = await addSavedFlags(req.user?._id, { dishes: dishDocs });

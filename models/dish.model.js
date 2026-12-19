@@ -27,6 +27,8 @@ const dishSchema = new mongoose.Schema(
     nutrition: nutritionSchema,
     preparationMethod: { type: String, trim: true },
     isSignature: { type: Boolean, default: false },
+    // Display position (1-3) among the restaurant's signature dishes; unique per restaurant.
+    signatureOrder: { type: Number, min: 1, max: 3 },
     status: {
       type: String,
       enum: ['draft', 'active', 'inactive', 'deleted'],

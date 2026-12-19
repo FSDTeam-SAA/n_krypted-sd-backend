@@ -1,5 +1,7 @@
 import { Router } from 'express';
 import upload from '../middlewares/upload.js';
+import menuUpload from '../middlewares/menuUpload.js';
+import { deleteRestaurantMenu, uploadRestaurantMenu } from '../controllers/menu.controller.js';
 import { protect, optionalAuth } from '../middlewares/auth.js';
 import { restrictTo } from '../middlewares/roles.js';
 import validate from '../middlewares/validate.js';
@@ -161,5 +163,7 @@ router.patch('/admin/restaurants/:id/approval', ...adminOnly, legacyApproval);
 router.post('/restaurants/:id/dishes', protect, upload.array('images', 10), legacyAddDish);
 router.put('/restaurants/:id/dishes/:dishId', protect, upload.array('images', 10), legacyUpdateDish);
 router.delete('/restaurants/:id/dishes/:dishId', protect, legacyDeleteDish);
+router.post('/restaurants/:id/menu', protect, menuUpload, uploadRestaurantMenu);
+router.delete('/restaurants/:id/menu', protect, deleteRestaurantMenu);
 
 export default router;

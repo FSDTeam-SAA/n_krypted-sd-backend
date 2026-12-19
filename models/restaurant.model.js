@@ -11,6 +11,19 @@ const openingHourSchema = new mongoose.Schema(
   { _id: false }
 );
 
+// The restaurant's full menu: one PDF or one image.
+const menuSchema = new mongoose.Schema(
+  {
+    url: { type: String, required: true },
+    publicId: { type: String, required: true },
+    resourceType: { type: String, enum: ['image', 'raw'], required: true },
+    kind: { type: String, enum: ['pdf', 'image'], required: true },
+    bytes: Number,
+    uploadedAt: { type: Date, default: Date.now }
+  },
+  { _id: false }
+);
+
 const restaurantSchema = new mongoose.Schema(
   {
     owner: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
@@ -43,6 +56,7 @@ const restaurantSchema = new mongoose.Schema(
     opensAt: Date,
     reservationRequired: Boolean,
     gallery: [imageSchema],
+    menu: { type: menuSchema, default: undefined },
     offers: [{ type: String, trim: true }],
     rejectionReason: { type: String, trim: true },
     status: {

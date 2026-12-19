@@ -22,7 +22,7 @@ import Review from '../models/review.model.js';
 import SavedItem from '../models/savedItem.model.js';
 import Promotion from '../models/promotion.model.js';
 import { recalculateRestaurantRating } from '../utils/recalculateRatings.js';
-import { prepareRestaurantSubmission, categorizeRestaurantImages, validateRestaurantLocation, validateSignatureDish, validateLeadImageIndex } from '../utils/restaurantSubmission.js';
+import { prepareRestaurantSubmission, categorizeRestaurantImages, validateRestaurantLocation, validateSignatureDish, validateLeadImageIndex, signatureSwapSource, applySignatureSwap } from '../utils/restaurantSubmission.js';
 
 const getRestaurant = async (id) => {
   const restaurant = await Restaurant.findOne({ _id: id, status: { $ne: 'deleted' } }).populate('owner');
@@ -203,6 +203,7 @@ export const legacyAddDish = catchAsync(async (req, res) => {
   assertOwnerOrAdmin(req.user, restaurant);
   const dish = new Dish({ ...dishInput(req.body), restaurant: restaurant._id });
   await validateSignatureDish(Dish, restaurant._id, dish);
+  if (!dish.isSignature) dish.signatureOrder = undefined;
   const imageCount = parseStringArray(req.body.existingImages).length + (req.files?.length || 0);
   if (imageCount > 6) throw new ApiError(400, 'Maximal 6 Gerichtsfotos.');
   validateLeadImageIndex(req.body.leadImageIndex, imageCount);
@@ -218,8 +219,11 @@ export const legacyUpdateDish = catchAsync(async (req, res) => {
   assertOwnerOrAdmin(req.user, restaurant);
   const dish = await Dish.findOne({ _id: req.params.dishId, restaurant: restaurant._id, status: { $ne: 'deleted' } });
   if (!dish) throw new ApiError(StatusCodes.NOT_FOUND, 'Dish not found');
-  await validateSignatureDish(Dish, restaurant._id, { ...dish.toObject(), ...dishInput(req.body) }, dish._id);
+  const swap = await validateSignatureDish(Dish, restaurant._id, { ...dish.toObject(), ...dishInput(req.body) }, dish._id, {
+    swapFrom: signatureSwapSource(dish, req.body.swapSignatureOrder)
+  });
   Object.assign(dish, dishInput(req.body));
+  if (!dish.isSignature) dish.signatureOrder = undefined;
   const imageCount = req.files?.length || req.body.existingImages !== undefined ? parseStringArray(req.body.existingImages).length + (req.files?.length || 0) : dish.images.length;
   if (imageCount > 6) throw new ApiError(400, 'Maximal 6 Gerichtsfotos.');
   validateLeadImageIndex(req.body.leadImageIndex, imageCount);
@@ -229,6 +233,7 @@ export const legacyUpdateDish = catchAsync(async (req, res) => {
   if (dish.images.length > 6) throw new ApiError(400, 'Maximal 6 Gerichtsfotos.');
   if (req.body.leadImageIndex !== undefined) dish.leadImage = dish.images[Number(req.body.leadImageIndex)]?.secure_url || '';
   await dish.save();
+  await applySignatureSwap(Dish, swap);
   sendLegacy(res, { restaurant: await restaurantAfterDishMutation(restaurant) });
 });
 

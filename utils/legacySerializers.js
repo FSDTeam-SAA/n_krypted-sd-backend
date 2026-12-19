@@ -50,6 +50,7 @@ export const legacyDish = (value) => {
     ingredients: dish.ingredients || [],
     preparationProcess: dish.preparationMethod || '',
     isSignatureDish: Boolean(dish.isSignature),
+    signatureOrder: dish.isSignature && Number.isInteger(dish.signatureOrder) ? dish.signatureOrder : null,
     isActive: dish.status === 'active',
     rating: Number(dish.ratingAverage) || 0,
     reviewCount: Number(dish.ratingCount) || 0,
@@ -68,6 +69,17 @@ const legacyLocation = (restaurant) => {
     latitude: coordinates[1]
   };
 };
+
+// Signature dishes first, by their position (dishes without one last); other dishes keep their order.
+const signatureRank = (dish) => {
+  if (!dish?.isSignature) return Infinity;
+  return Number.isInteger(dish.signatureOrder) ? dish.signatureOrder : 1000;
+};
+const orderedDishes = (dishes) =>
+  dishes
+    .map((dish, index) => ({ dish, index, rank: signatureRank(plain(dish)) }))
+    .sort((a, b) => (a.rank === b.rank ? a.index - b.index : a.rank - b.rank))
+    .map(({ dish }) => dish);
 
 export const legacyRestaurant = (value, dishes = []) => {
   const restaurant = plain(value) || {};
@@ -105,8 +117,11 @@ export const legacyRestaurant = (value, dishes = []) => {
       : String(restaurant.owner || ''),
     approvalStatus,
     rejectionReason: restaurant.rejectionReason,
-    dishes: dishes.map(legacyDish),
+    dishes: orderedDishes(dishes).map(legacyDish),
     images: imageUrls(restaurant.gallery),
+    menu: restaurant.menu?.url
+      ? { url: restaurant.menu.url, type: restaurant.menu.kind, uploadedAt: restaurant.menu.uploadedAt }
+      : null,
     photoCategories: (restaurant.gallery || []).map((image) => image.category || 'other'),
     offers: restaurant.offers || [],
     status,

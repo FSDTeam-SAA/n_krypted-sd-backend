@@ -27,3 +27,21 @@ export const toImageAsset = (result) => ({
 export const deleteCloudinaryImage = (publicId) => {
   return cloudinary.uploader.destroy(publicId, { resource_type: 'image' });
 };
+
+// Menus keep their full size and pages: images are only limited in size, and
+// PDFs are stored as raw files (Cloudinary blocks PDF delivery as images by default).
+export const uploadMenuFile = (buffer, folder, kind) => {
+  const options = kind === 'pdf'
+    ? { folder, resource_type: 'raw', public_id: `menu-${Date.now()}.pdf` }
+    : { folder, resource_type: 'image', transformation: [{ width: 2400, height: 2400, crop: 'limit' }, { quality: 'auto' }] };
+  return new Promise((resolve, reject) => {
+    const uploadStream = cloudinary.uploader.upload_stream(options, (error, result) => {
+      if (error) return reject(error);
+      resolve(result);
+    });
+    Readable.from(buffer).pipe(uploadStream);
+  });
+};
+
+export const deleteCloudinaryAsset = (publicId, resourceType = 'image') =>
+  cloudinary.uploader.destroy(publicId, { resource_type: resourceType });

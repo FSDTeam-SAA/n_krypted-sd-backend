@@ -59,6 +59,13 @@ const dishBody = z.object({
   }).optional()),
   preparationMethod: z.string().optional(),
   isSignature: booleanFromForm,
+  // Range and uniqueness are checked by validateSignatureDish.
+  signatureOrder: z.preprocess(
+    (value) => (value === '' || value === null || value === 'null' ? undefined : Number(value)),
+    z.number().optional()
+  ),
+  // On edit: give a taken position's dish this dish's old position instead of failing.
+  swapSignatureOrder: booleanFromForm,
   status: z.enum(['draft', 'active', 'inactive']).optional()
 });
 

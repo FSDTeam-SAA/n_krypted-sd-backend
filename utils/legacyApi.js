@@ -188,6 +188,12 @@ export const dishInput = (body = {}) => ({
     isSignature:
       body.isSignatureDish === true || body.isSignatureDish === "true",
   }),
+  ...(body.signatureOrder !== undefined && {
+    signatureOrder:
+      body.signatureOrder === null || body.signatureOrder === "" || body.signatureOrder === "null"
+        ? undefined
+        : Number(body.signatureOrder),
+  }),
   ...(body.isActive !== undefined && {
     status:
       body.isActive === true || body.isActive === "true"

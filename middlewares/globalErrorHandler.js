@@ -36,7 +36,7 @@ const globalErrorHandler = (err, req, res, next) => {
 
   res.status(statusCode).json({
     success: false,
-    message: bilingualMessage.de,
+    message: err.messageDe || bilingualMessage.de,
     messageEn: bilingualMessage.en,
     ...(process.env.NODE_ENV !== 'production' && { stack: err.stack })
   });

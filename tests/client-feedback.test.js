@@ -7,10 +7,19 @@ const upload = jest.fn(async (buffer, folder) => ({
   public_id: `${folder}/${buffer.toString('hex')}`,
   secure_url: `https://example.com/${buffer.toString('hex')}.png`
 }));
+let menuUploads = 0;
+const uploadMenu = jest.fn(async (buffer, folder, kind) => ({
+  public_id: `${folder}/menu-${++menuUploads}${kind === 'pdf' ? '.pdf' : ''}`,
+  secure_url: `https://example.com/menu-${menuUploads}.${kind === 'pdf' ? 'pdf' : 'png'}`,
+  bytes: buffer.length
+}));
+const deleteAsset = jest.fn(async () => ({}));
 jest.unstable_mockModule('../utils/cloudinaryUpload.js', () => ({
   streamUpload: upload,
   toImageAsset: (result) => result,
-  deleteCloudinaryImage: jest.fn(async () => ({}))
+  deleteCloudinaryImage: jest.fn(async () => ({})),
+  uploadMenuFile: uploadMenu,
+  deleteCloudinaryAsset: deleteAsset
 }));
 
 let mongo;
@@ -41,7 +50,8 @@ afterAll(async () => {
 const submission = (options = {}) => {
   const dishes = Array.from({ length: options.dishCount ?? 3 }, (_, index) => ({
     name: `Signature ${index + 1}`, description: `Description ${index + 1}`,
-    price: 10 + index, imageIndexes: [2 + index]
+    price: 10 + index, imageIndexes: [2 + index],
+    signatureOrder: options.orders ? options.orders[index] : index + 1
   }));
   let req = request(app).post('/api/owner/restaurant')
     .set('Authorization', `Bearer ${options.token ?? ownerToken}`)
@@ -64,12 +74,19 @@ test('invalid coordinates and incomplete photo sections fail before upload or DB
   expect(badPhotos.status).toBe(400);
   const tooMany = await submission({ dishCount: 4 });
   expect(tooMany.status).toBe(400);
+  const missingPosition = await submission({ orders: [1, undefined, 3] });
+  expect(missingPosition.status).toBe(400);
+  expect(missingPosition.body.message).toMatch(/Position/);
+  const duplicatePosition = await submission({ orders: [1, 2, 2] });
+  expect(duplicatePosition.status).toBe(400);
+  const outOfRange = await submission({ orders: [1, 2, 4] });
+  expect(outOfRange.status).toBe(400);
   expect(upload).not.toHaveBeenCalled();
   expect(await mongoose.model('Restaurant').countDocuments()).toBe(0);
 });
 
 test('one owner submission saves three described dishes and correctly categorized photos', async () => {
-  const response = await submission();
+  const response = await submission({ orders: [3, 1, 2] });
   expect(response.status).toBe(201);
   const restaurant = response.body.restaurant;
   restaurantId = restaurant._id;
@@ -78,10 +95,15 @@ test('one owner submission saves three described dishes and correctly categorize
   expect(restaurant.images).toHaveLength(2);
   expect(restaurant.dishes).toHaveLength(3);
   expect(restaurant.price).toBe(10);
-  for (let i = 0; i < 3; i++) {
-    expect(restaurant.dishes[i].isSignatureDish).toBe(true);
-    expect(restaurant.dishes[i].description).toBe(`Description ${i + 1}`);
-    expect(restaurant.dishes[i].images).toEqual([`https://example.com/${Buffer.from(`photo-${i + 2}`).toString('hex')}.png`]);
+  // Dishes come back sorted by position: submitted dish i had position [3, 1, 2][i].
+  const submittedIndexByPosition = [1, 2, 0];
+  for (let position = 1; position <= 3; position++) {
+    const dish = restaurant.dishes[position - 1];
+    const i = submittedIndexByPosition[position - 1];
+    expect(dish.isSignatureDish).toBe(true);
+    expect(dish.signatureOrder).toBe(position);
+    expect(dish.description).toBe(`Description ${i + 1}`);
+    expect(dish.images).toEqual([`https://example.com/${Buffer.from(`photo-${i + 2}`).toString('hex')}.png`]);
   }
   const fetched = await request(app).get('/api/owner/restaurant').set('Authorization', `Bearer ${ownerToken}`);
   expect(fetched.body.restaurant.photoCategories).toEqual(['interior', 'exterior']);
@@ -109,6 +131,63 @@ test('owner cannot add a fourth signature dish through either API surface', asyn
     .send({ name: 'Fourth', description: 'Description', price: 15, isSignature: true });
   expect(native.status).toBe(400);
   expect(await mongoose.model('Dish').countDocuments({ restaurant: restaurantId })).toBe(3);
+});
+
+test('a taken signature position is rejected until its dish moves elsewhere', async () => {
+  const Dish = mongoose.model('Dish');
+  const at = async (position) => Dish.findOne({ restaurant: restaurantId, signatureOrder: position });
+  const [first, second, third] = [await at(1), await at(2), await at(3)];
+  const edit = (dish, body) => request(app).put(`/api/restaurants/${restaurantId}/dishes/${dish._id}`)
+    .set('Authorization', `Bearer ${ownerToken}`).send(body);
+
+  const taken = await edit(first, { signatureOrder: 2 });
+  expect(taken.status).toBe(409);
+  expect(taken.body.message).toContain(second.name);
+  expect((await Dish.findById(first._id)).signatureOrder).toBe(1);
+
+  const ownPosition = await edit(first, { name: 'Renamed first', signatureOrder: 1 });
+  expect(ownPosition.status).toBe(200);
+
+  const unmarked = await edit(third, { isSignatureDish: false });
+  expect(unmarked.status).toBe(200);
+  expect((await Dish.findById(third._id)).signatureOrder).toBeUndefined();
+
+  const moved = await edit(first, { signatureOrder: 3 });
+  expect(moved.status).toBe(200);
+  expect(moved.body.restaurant.dishes.map((dish) => dish.signatureOrder)).toEqual([2, 3, null]);
+
+  const withoutPosition = await edit(third, { isSignatureDish: true });
+  expect(withoutPosition.status).toBe(400);
+  expect(withoutPosition.body.message).toMatch(/Position/);
+
+  const native = await request(app).patch(`/api/v1/owner/dishes/${third._id}`)
+    .set('Authorization', `Bearer ${ownerToken}`).send({ isSignature: true, signatureOrder: 2 });
+  expect(native.status).toBe(409);
+
+  const remarked = await edit(third, { isSignatureDish: true, signatureOrder: 1 });
+  expect(remarked.status).toBe(200);
+  expect(remarked.body.restaurant.dishes.map((dish) => dish.signatureOrder)).toEqual([1, 2, 3]);
+});
+
+test('a full set of signature positions can be reordered by swapping', async () => {
+  const Dish = mongoose.model('Dish');
+  const at = async (position) => Dish.findOne({ restaurant: restaurantId, signatureOrder: position });
+  const [first, second, third] = [await at(1), await at(2), await at(3)];
+
+  const swapped = await request(app).put(`/api/restaurants/${restaurantId}/dishes/${first._id}`)
+    .set('Authorization', `Bearer ${ownerToken}`)
+    .send({ signatureOrder: 3, swapSignatureOrder: true });
+  expect(swapped.status).toBe(200);
+  expect(swapped.body.restaurant.dishes.map((dish) => dish.name)).toEqual([third.name, second.name, first.name]);
+  expect(swapped.body.restaurant.dishes.map((dish) => dish.signatureOrder)).toEqual([1, 2, 3]);
+
+  const native = await request(app).patch(`/api/v1/owner/dishes/${second._id}`)
+    .set('Authorization', `Bearer ${ownerToken}`)
+    .send({ signatureOrder: 1, swapSignatureOrder: 'true' });
+  expect(native.status).toBe(200);
+  expect((await Dish.findById(second._id)).signatureOrder).toBe(1);
+  expect((await Dish.findById(third._id)).signatureOrder).toBe(2);
+  expect((await Dish.findById(first._id)).signatureOrder).toBe(3);
 });
 
 test('categorized restaurant photos survive edits and all signature dishes reach customer details', async () => {
@@ -202,4 +281,53 @@ test('retained categorized gallery and dish photos keep their original asset met
     .send({ existingImages: [dish.images[0].secure_url] });
   expect(dishResult.status).toBe(200);
   expect((await Dish.findById(dish._id)).images[0].public_id).toBe(originalId);
+});
+
+describe('restaurant menu', () => {
+  const pdf = Buffer.from('%PDF-1.7 menu');
+  const menu = (token, attach) => {
+    const req = request(app).post(`/api/restaurants/${restaurantId}/menu`).set('Authorization', `Bearer ${token}`);
+    return attach ? attach(req) : req;
+  };
+
+  test('only the owner or an admin can upload, and only a real PDF or image', async () => {
+    const stranger = await menu(customerToken, (req) => req.attach('menu', pdf, { filename: 'menu.pdf', contentType: 'application/pdf' }));
+    expect(stranger.status).toBe(403);
+    const text = await menu(ownerToken, (req) => req.attach('menu', Buffer.from('hi'), { filename: 'menu.txt', contentType: 'text/plain' }));
+    expect(text.status).toBe(400);
+    expect(text.body.message).toMatch(/PDF oder Bild/);
+    const fakePdf = await menu(ownerToken, (req) => req.attach('menu', Buffer.from('<html>'), { filename: 'menu.pdf', contentType: 'application/pdf' }));
+    expect(fakePdf.status).toBe(400);
+    const bigPdf = Buffer.concat([pdf, Buffer.alloc(10 * 1024 * 1024)]);
+    const tooBig = await menu(ownerToken, (req) => req.attach('menu', bigPdf, { filename: 'menu.pdf', contentType: 'application/pdf' }));
+    expect(tooBig.status).toBe(400);
+    expect(tooBig.body.message).toMatch(/10 MB/);
+    const missing = await menu(ownerToken);
+    expect(missing.status).toBe(400);
+    expect(uploadMenu).not.toHaveBeenCalled();
+  });
+
+  test('the owner uploads a PDF, replaces it with an image and customers see it', async () => {
+    const first = await menu(ownerToken, (req) => req.attach('menu', pdf, { filename: 'menu.pdf', contentType: 'application/pdf' }));
+    expect(first.status).toBe(200);
+    expect(first.body.restaurant.menu).toMatchObject({ type: 'pdf', url: 'https://example.com/menu-1.pdf' });
+    expect(uploadMenu).toHaveBeenLastCalledWith(expect.any(Buffer), `restaurants/${restaurantId}/menu`, 'pdf');
+
+    const replaced = await menu(ownerToken, (req) => req.attach('menu', Buffer.from('png'), { filename: 'menu.png', contentType: 'image/png' }));
+    expect(replaced.status).toBe(200);
+    expect(replaced.body.restaurant.menu).toMatchObject({ type: 'image', url: 'https://example.com/menu-2.png' });
+    expect(deleteAsset).toHaveBeenLastCalledWith(`restaurants/${restaurantId}/menu/menu-1.pdf`, 'raw');
+
+    const details = await request(app).get(`/api/deals/${restaurantId}`);
+    expect(details.status).toBe(200);
+    expect(details.body.deal.menu).toMatchObject({ type: 'image', url: 'https://example.com/menu-2.png' });
+  });
+
+  test('the owner can remove the menu', async () => {
+    const removed = await request(app).delete(`/api/restaurants/${restaurantId}/menu`).set('Authorization', `Bearer ${ownerToken}`);
+    expect(removed.status).toBe(200);
+    expect(removed.body.restaurant.menu).toBeNull();
+    expect(deleteAsset).toHaveBeenLastCalledWith(`restaurants/${restaurantId}/menu/menu-2`, 'image');
+    expect((await mongoose.model('Restaurant').findById(restaurantId)).menu).toBeUndefined();
+  });
 });

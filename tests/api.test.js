@@ -151,7 +151,8 @@ describe('n_krypted MVP API', () => {
         price: 15.45,
         category: 'Main',
         ingredients: ['Chicken', 'Breadcrumbs'],
-        isSignature: true
+        isSignature: true,
+        signatureOrder: 1
       });
 
     expect(dish.status).toBe(201);

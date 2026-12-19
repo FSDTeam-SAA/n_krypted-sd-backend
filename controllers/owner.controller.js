@@ -1,7 +1,7 @@
 import { StatusCodes } from 'http-status-codes';
 import ApiError from '../utils/ApiError.js';
 import catchAsync from '../utils/catchAsync.js';
-import { validateSignatureDish } from '../utils/restaurantSubmission.js';
+import { applySignatureSwap, signatureSwapSource, validateSignatureDish } from '../utils/restaurantSubmission.js';
 import sendSuccess from '../utils/apiResponse.js';
 import { getPagination, getPaginationMeta } from '../utils/pagination.js';
 import { escapeRegex } from '../utils/content.js';
@@ -49,6 +49,7 @@ const allowedDishFields = [
   'nutrition',
   'preparationMethod',
   'isSignature',
+  'signatureOrder',
   'status'
 ];
 
@@ -87,7 +88,9 @@ export const getOwnerDashboard = catchAsync(async (req, res) => {
     Review.countDocuments({ restaurant: restaurant._id, status: { $ne: 'deleted' } }),
     RestaurantView.countDocuments({ restaurant: restaurant._id }),
     CheckIn.countDocuments({ restaurant: restaurant._id }),
-    Dish.find({ restaurant: restaurant._id, isSignature: true, status: { $ne: 'deleted' } }).limit(5),
+    Dish.find({ restaurant: restaurant._id, isSignature: true, status: { $ne: 'deleted' } })
+      .sort({ signatureOrder: 1, createdAt: 1 })
+      .limit(5),
     Review.find({ restaurant: restaurant._id, status: { $ne: 'deleted' } })
       .populate('user', 'name avatar')
       .sort({ createdAt: -1 })
@@ -196,7 +199,7 @@ export const listOwnerDishes = catchAsync(async (req, res) => {
   }
 
   const [dishes, total] = await Promise.all([
-    Dish.find(filters).sort({ isSignature: -1, createdAt: -1 }).skip(skip).limit(limit),
+    Dish.find(filters).sort({ isSignature: -1, signatureOrder: 1, createdAt: -1 }).skip(skip).limit(limit),
     Dish.countDocuments(filters)
   ]);
 
@@ -213,6 +216,7 @@ export const createOwnerDish = catchAsync(async (req, res) => {
   const restaurant = await getOwnerRestaurantOrFail(req.user._id);
   const updates = pick(req.body, allowedDishFields);
   await validateSignatureDish(Dish, restaurant._id, updates);
+  if (!updates.isSignature) delete updates.signatureOrder;
 
   if (req.files?.length) {
     updates.images = await Promise.all(
@@ -248,7 +252,13 @@ export const updateOwnerDish = catchAsync(async (req, res) => {
   const updates = pick(req.body, allowedDishFields);
   const existing = await Dish.findOne({ _id: req.params.id, restaurant: restaurant._id, status: { $ne: 'deleted' } });
   if (!existing) throw new ApiError(StatusCodes.NOT_FOUND, 'Dish not found');
-  await validateSignatureDish(Dish, restaurant._id, { ...existing.toObject(), ...updates }, existing._id);
+  const swap = await validateSignatureDish(Dish, restaurant._id, { ...existing.toObject(), ...updates }, existing._id, {
+    swapFrom: signatureSwapSource(existing, req.body.swapSignatureOrder)
+  });
+  if (!(updates.isSignature ?? existing.isSignature)) {
+    delete updates.signatureOrder;
+    updates.$unset = { signatureOrder: 1 };
+  }
 
   if (req.files?.length) {
     updates.images = await Promise.all(
@@ -266,6 +276,7 @@ export const updateOwnerDish = catchAsync(async (req, res) => {
     throw new ApiError(StatusCodes.NOT_FOUND, 'Dish not found');
   }
 
+  await applySignatureSwap(Dish, swap);
   await recalculateDishRating(dish._id);
   sendSuccess(res, StatusCodes.OK, 'Dish updated successfully', { dish });
 });
